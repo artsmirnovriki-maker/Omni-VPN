@@ -23,23 +23,19 @@ jobs:
         with:
           channel: stable
 
-      - name: Create Android project
-        run: flutter create . --platforms android
+      - name: Create Flutter platforms
+        run: flutter create . --platforms android,windows
 
-      - name: Install packages
-        run: flutter pub get
-
-
-      - name: Fix Android compile SDK
+      - name: Configure Android for WireGuard
         run: |
           python3 - <<'PY'
           from pathlib import Path
 
-          p = Path("android/build.gradle.kts")
-          if not p.exists():
+          root = Path("android/build.gradle.kts")
+          if not root.exists():
               raise SystemExit("Root Gradle file not found")
 
-          s = p.read_text()
+          s = root.read_text()
 
           fix = """
           subprojects {
@@ -50,11 +46,39 @@ jobs:
 
           """
 
-          p.write_text(fix + s)
+          if "compileSdkVersion(36)" not in s:
+              root.write_text(fix + s)
+
+          app = Path("android/app/build.gradle.kts")
+          if not app.exists():
+              raise SystemExit("App Gradle file not found")
+
+          s = app.read_text()
+          s = s.replace(
+              "minSdk = flutter.minSdkVersion",
+              "minSdk = 26"
+          )
+          app.write_text(s)
+
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          if not manifest.exists():
+              raise SystemExit("AndroidManifest.xml not found")
+
+          s = manifest.read_text()
+
+          permission = '    <uses-permission android:name="android.permission.INTERNET" />'
+
+          if "android.permission.INTERNET" not in s:
+              pos = s.find(">") + 1
+              s = s[:pos] + "\n" + permission + s[pos:]
+
+          manifest.write_text(s)
           PY
 
+      - name: Install packages
+        run: flutter pub get
 
-      - name: Build APK
+      - name: Build release APK
         run: flutter build apk --release
 
       - uses: actions/upload-artifact@v4
