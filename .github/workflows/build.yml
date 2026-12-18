@@ -26,6 +26,31 @@ jobs:
       - name: Create Android project
         run: flutter create . --platforms android
 
+      - name: Fix Android compile SDK
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("android/build.gradle.kts")
+          s = p.read_text()
+
+          marker = 'subprojects { project.evaluationDependsOn(":app") }'
+
+          fix = """subprojects {
+              afterEvaluate {
+                  (extensions.findByName("android") as? com.android.build.gradle.BaseExtension)?.compileSdkVersion(36)
+              }
+          }
+
+          """
+
+          if marker not in s:
+              raise SystemExit("Не найден блок evaluationDependsOn")
+
+          s = s.replace(marker, fix + marker, 1)
+          p.write_text(s)
+          PY
+
       - name: Install packages
         run: flutter pub get
 
