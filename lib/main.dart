@@ -1,10 +1,10 @@
 
-
 import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter_wireguard/flutter_wireguard.dart' as wg;
 
 void main() {
   runApp(const OmniVPN());
@@ -41,10 +41,11 @@ class _HomePageState extends State<HomePage>
     with SingleTickerProviderStateMixin {
   late AnimationController controller;
 
-  bool active = false;
+  bool connected = false;
+  bool busy = false;
   bool importing = false;
 
-  String config = 'Конфигурация не загружена';
+  String configName = 'Конфигурация не загружена';
   String? configText;
 
   @override
@@ -55,6 +56,8 @@ class _HomePageState extends State<HomePage>
       vsync: this,
       duration: const Duration(seconds: 24),
     )..repeat();
+
+    refreshStatus();
   }
 
   @override
@@ -63,20 +66,38 @@ class _HomePageState extends State<HomePage>
     super.dispose();
   }
 
-  void showMessage(String message) {
+  void message(String text) {
     if (!mounted) return;
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(message),
+        content: Text(text),
         backgroundColor: const Color(0xFF342052),
         behavior: SnackBarBehavior.floating,
       ),
     );
   }
 
+  Future<void> refreshStatus() async {
+    try {
+      final status = await wg.status('omni');
+
+      if (!mounted) return;
+
+      setState(() {
+        connected = status.state == wg.TunnelState.up;
+      });
+    } catch (_) {
+      if (!mounted) return;
+
+      setState(() {
+        connected = false;
+      });
+    }
+  }
+
   Future<void> importConfig() async {
-    if (importing) return;
+    if (busy || importing) return;
 
     setState(() {
       importing = true;
@@ -92,64 +113,69 @@ class _HomePageState extends State<HomePage>
       if (!mounted) return;
 
       if (result == null || result.files.isEmpty) {
-        showMessage('Файл не выбран');
+        message('Файл не выбран');
         return;
       }
 
       final file = result.files.single;
 
       if (!file.name.toLowerCase().endsWith('.conf')) {
-        showMessage('Нужен файл с расширением .conf');
+        message('Выбери файл .conf');
         return;
       }
 
-      final bytes = file.bytes;
-
-      if (bytes == null || bytes.isEmpty) {
-        showMessage('Не удалось прочитать файл');
+      if (file.bytes == null || file.bytes!.isEmpty) {
+        message('Не удалось прочитать файл');
         return;
       }
 
-      final contents = utf8.decode(bytes);
+      final text = utf8.decode(file.bytes!);
 
-      final hasInterface =
-          RegExp(r'^\s*\[Interface\]\s*$', multiLine: true)
-              .hasMatch(contents);
+      final hasInterface = RegExp(
+        r'^\s*\[Interface\]\s*$',
+        multiLine: true,
+      ).hasMatch(text);
 
-      final hasPeer =
-          RegExp(r'^\s*\[Peer\]\s*$', multiLine: true)
-              .hasMatch(contents);
+      final hasPeer = RegExp(
+        r'^\s*\[Peer\]\s*$',
+        multiLine: true,
+      ).hasMatch(text);
 
-      final hasPrivateKey =
-          RegExp(r'^\s*PrivateKey\s*=', multiLine: true)
-              .hasMatch(contents);
+      final hasPrivateKey = RegExp(
+        r'^\s*PrivateKey\s*=',
+        multiLine: true,
+      ).hasMatch(text);
 
-      final hasPublicKey =
-          RegExp(r'^\s*PublicKey\s*=', multiLine: true)
-              .hasMatch(contents);
+      final hasPublicKey = RegExp(
+        r'^\s*PublicKey\s*=',
+        multiLine: true,
+      ).hasMatch(text);
 
-      final hasEndpoint =
-          RegExp(r'^\s*Endpoint\s*=', multiLine: true)
-              .hasMatch(contents);
+      final hasEndpoint = RegExp(
+        r'^\s*Endpoint\s*=',
+        multiLine: true,
+      ).hasMatch(text);
 
       if (!hasInterface ||
           !hasPeer ||
           !hasPrivateKey ||
           !hasPublicKey ||
           !hasEndpoint) {
-        showMessage('Файл не похож на конфигурацию WireGuard');
+        message('Некорректная конфигурация WireGuard');
         return;
       }
 
+      // Проверяем конфигурацию до подключения.
+      // Сам туннель здесь ещё не запускается.
       setState(() {
-        config = file.name;
-        configText = contents;
-        active = false;
+        configText = text;
+        configName = file.name;
+        connected = false;
       });
 
-      showMessage('Конфигурация успешно импортирована');
+      message('Конфигурация импортирована');
     } catch (e) {
-      showMessage('Ошибка импорта: $e');
+      message('Ошибка импорта: $e');
     } finally {
       if (mounted) {
         setState(() {
@@ -159,15 +185,58 @@ class _HomePageState extends State<HomePage>
     }
   }
 
-  void togglePlanet() {
-    if (configText == null) {
-      showMessage('Сначала импортируй конфигурацию');
+  Future<void> toggleVPN() async {
+    if (busy) return;
+
+    if (!connected && configText == null) {
+      message('Сначала импортируй конфигурацию');
       return;
     }
 
-    showMessage(
-      'Конфигурация загружена. VPN-движок ещё не подключён.',
-    );
+    setState(() {
+      busy = true;
+    });
+
+    try {
+      if (connected) {
+        await wg.stop('omni');
+
+        if (!mounted) return;
+
+        setState(() {
+          connected = false;
+        });
+
+        message('VPN отключён');
+      } else {
+        message('Запрашиваем разрешение Android...');
+
+        // Запуск настоящего WireGuard-туннеля.
+        await wg.start('omni', configText!);
+
+        if (!mounted) return;
+
+        setState(() {
+          connected = true;
+        });
+
+        message('WireGuard запущен');
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        connected = false;
+      });
+
+      message('Ошибка VPN: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          busy = false;
+        });
+      }
+    }
   }
 
   @override
@@ -234,18 +303,18 @@ class _HomePageState extends State<HomePage>
                           const SizedBox(height: 48),
 
                           GestureDetector(
-                            onTap: togglePlanet,
+                            onTap: busy ? null : toggleVPN,
                             child: SizedBox(
                               width: planetSize,
                               height: planetSize,
                               child: AnimatedBuilder(
                                 animation: controller,
                                 builder: (context, child) {
-                                  final angle = controller.value *
-                                      math.pi * 2;
-
                                   return Transform.rotate(
-                                    angle: angle,
+                                    angle: connected
+                                        ? controller.value *
+                                            math.pi * 2
+                                        : 0,
                                     child: Container(
                                       decoration: BoxDecoration(
                                         shape: BoxShape.circle,
@@ -259,16 +328,19 @@ class _HomePageState extends State<HomePage>
                                           ],
                                         ),
                                         border: Border.all(
-                                          color: configText != null
+                                          color: connected
                                               ? const Color(0xFF54C8FF)
                                               : const Color(0xFF9255FF),
                                           width: 2.5,
                                         ),
                                         boxShadow: [
                                           BoxShadow(
-                                            color: const Color(0xFF8B5CF6)
-                                                .withOpacity(0.4),
-                                            blurRadius: 45,
+                                            color: connected
+                                                ? const Color(0xFF54C8FF)
+                                                    .withOpacity(0.5)
+                                                : const Color(0xFF8B5CF6)
+                                                    .withOpacity(0.4),
+                                            blurRadius: connected ? 55 : 38,
                                             spreadRadius: 5,
                                           ),
                                         ],
@@ -283,8 +355,7 @@ class _HomePageState extends State<HomePage>
                                               shape: BoxShape.circle,
                                               gradient:
                                                   const RadialGradient(
-                                                center:
-                                                    Alignment(-0.3, -0.4),
+                                                center: Alignment(-0.3, -0.4),
                                                 colors: [
                                                   Color(0xFFE2B5FF),
                                                   Color(0xFF9B5CFF),
@@ -316,7 +387,6 @@ class _HomePageState extends State<HomePage>
                                               border: Border.all(
                                                 color: Colors.white
                                                     .withOpacity(0.23),
-                                                width: 1,
                                               ),
                                             ),
                                           ),
@@ -342,26 +412,30 @@ class _HomePageState extends State<HomePage>
                           const SizedBox(height: 35),
 
                           Text(
-                            configText != null
-                                ? 'CONFIGURATION LOADED'
-                                : 'DISCONNECTED',
+                            busy
+                                ? 'PLEASE WAIT'
+                                : connected
+                                    ? 'VPN CONNECTED'
+                                    : 'DISCONNECTED',
+                            textAlign: TextAlign.center,
                             style: TextStyle(
-                              fontSize: 17,
+                              fontSize: 19,
                               fontWeight: FontWeight.bold,
-                              letterSpacing: 2.5,
-                              color: configText != null
+                              letterSpacing: 3,
+                              color: connected
                                   ? const Color(0xFF54C8FF)
                                   : Colors.white,
                             ),
-                            textAlign: TextAlign.center,
                           ),
 
                           const SizedBox(height: 10),
 
                           Text(
-                            configText != null
-                                ? 'Конфигурация WireGuard загружена'
-                                : 'Импортируй конфигурацию для начала',
+                            busy
+                                ? 'Выполняется операция...'
+                                : connected
+                                    ? 'WireGuard-туннель запущен'
+                                    : 'Нажми на планету для подключения',
                             textAlign: TextAlign.center,
                             style: const TextStyle(
                               color: Colors.white54,
@@ -372,7 +446,7 @@ class _HomePageState extends State<HomePage>
                           const SizedBox(height: 35),
 
                           Text(
-                            config,
+                            configName,
                             textAlign: TextAlign.center,
                             style: const TextStyle(
                               color: Colors.white60,
@@ -386,8 +460,9 @@ class _HomePageState extends State<HomePage>
                             width: 290,
                             height: 58,
                             child: OutlinedButton.icon(
-                              onPressed:
-                                  importing ? null : importConfig,
+                              onPressed: busy || importing
+                                  ? null
+                                  : importConfig,
                               icon: importing
                                   ? const SizedBox(
                                       width: 20,
@@ -422,22 +497,10 @@ class _HomePageState extends State<HomePage>
                             ),
                           ),
 
-                          const SizedBox(height: 25),
-
-                          if (configText != null)
-                            const Text(
-                              'Файл проверен. VPN пока не подключён.',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: Color(0xFF54C8FF),
-                                fontSize: 12,
-                              ),
-                            ),
-
-                          const SizedBox(height: 45),
+                          const SizedBox(height: 35),
 
                           const Text(
-                            'OMNI VPN  •  GALAXY EDITION',
+                            'OMNI VPN • GALAXY EDITION',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               color: Colors.white30,
