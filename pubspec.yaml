@@ -1,8 +1,8 @@
 
 name: omni_vpn
-description: Omni VPN Android application
+description: Omni VPN application
 publish_to: none
-version: 1.0.0+1
+version: 1.0.0+2
 
 environment:
   sdk: ">=3.3.0 <4.0.0"
@@ -13,6 +13,7 @@ dependencies:
 
   cupertino_icons: ^1.0.8
   file_picker: ^8.1.7
+  flutter_wireguard: ^0.2.2
 
 dev_dependencies:
   flutter_test:
