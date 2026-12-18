@@ -1,6 +1,7 @@
 
-
+import 'dart:convert';
 import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 
@@ -40,7 +41,10 @@ class _HomePageState extends State<HomePage>
   late AnimationController controller;
 
   bool active = false;
+  bool importing = false;
+
   String config = 'Конфигурация не загружена';
+  String? configText;
 
   @override
   void initState() {
@@ -58,23 +62,111 @@ class _HomePageState extends State<HomePage>
     super.dispose();
   }
 
-  Future<void> importConfig() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['conf'],
-    );
+  void showMessage(String message) {
+    if (!mounted) return;
 
-    if (result != null && mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: const Color(0xFF342052),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Future<void> importConfig() async {
+    if (importing) return;
+
+    setState(() {
+      importing = true;
+    });
+
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.any,
+        allowMultiple: false,
+        withData: true,
+      );
+
+      if (!mounted) return;
+
+      if (result == null || result.files.isEmpty) {
+        showMessage('Файл не выбран');
+        return;
+      }
+
+      final file = result.files.single;
+
+      if (!file.name.toLowerCase().endsWith('.conf')) {
+        showMessage('Нужен файл с расширением .conf');
+        return;
+      }
+
+      final bytes = file.bytes;
+
+      if (bytes == null || bytes.isEmpty) {
+        showMessage('Не удалось прочитать файл');
+        return;
+      }
+
+      final contents = utf8.decode(bytes);
+
+      final hasInterface =
+          RegExp(r'^\s*\[Interface\]\s*$', multiLine: true)
+              .hasMatch(contents);
+
+      final hasPeer =
+          RegExp(r'^\s*\[Peer\]\s*$', multiLine: true)
+              .hasMatch(contents);
+
+      final hasPrivateKey =
+          RegExp(r'^\s*PrivateKey\s*=', multiLine: true)
+              .hasMatch(contents);
+
+      final hasPublicKey =
+          RegExp(r'^\s*PublicKey\s*=', multiLine: true)
+              .hasMatch(contents);
+
+      final hasEndpoint =
+          RegExp(r'^\s*Endpoint\s*=', multiLine: true)
+              .hasMatch(contents);
+
+      if (!hasInterface ||
+          !hasPeer ||
+          !hasPrivateKey ||
+          !hasPublicKey ||
+          !hasEndpoint) {
+        showMessage('Файл не похож на конфигурацию WireGuard');
+        return;
+      }
+
       setState(() {
-        config = result.files.single.name;
+        config = file.name;
+        configText = contents;
+        active = false;
       });
+
+      showMessage('Конфигурация успешно импортирована');
+    } catch (e) {
+      showMessage('Ошибка импорта: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          importing = false;
+        });
+      }
     }
   }
 
   void togglePlanet() {
-    setState(() {
-      active = !active;
-    });
+    if (configText == null) {
+      showMessage('Сначала импортируй конфигурацию');
+      return;
+    }
+
+    showMessage(
+      'Конфигурация загружена. VPN-движок ещё не подключён.',
+    );
   }
 
   @override
@@ -96,10 +188,9 @@ class _HomePageState extends State<HomePage>
           SafeArea(
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final planetSize =
-                    (constraints.maxWidth * 0.76)
-                        .clamp(230.0, 310.0)
-                        .toDouble();
+                final planetSize = (constraints.maxWidth * 0.76)
+                    .clamp(230.0, 310.0)
+                    .toDouble();
 
                 return SingleChildScrollView(
                   child: ConstrainedBox(
@@ -141,7 +232,6 @@ class _HomePageState extends State<HomePage>
 
                           const SizedBox(height: 48),
 
-                          // PLANET BUTTON
                           GestureDetector(
                             onTap: togglePlanet,
                             child: SizedBox(
@@ -150,17 +240,12 @@ class _HomePageState extends State<HomePage>
                               child: AnimatedBuilder(
                                 animation: controller,
                                 builder: (context, child) {
-                                  final angle = active
-                                      ? controller.value *
-                                          math.pi * 2
-                                      : 0.0;
+                                  final angle = controller.value *
+                                      math.pi * 2;
 
                                   return Transform.rotate(
                                     angle: angle,
-                                    child: AnimatedContainer(
-                                      duration: const Duration(
-                                        milliseconds: 500,
-                                      ),
+                                    child: Container(
                                       decoration: BoxDecoration(
                                         shape: BoxShape.circle,
                                         gradient: RadialGradient(
@@ -173,19 +258,16 @@ class _HomePageState extends State<HomePage>
                                           ],
                                         ),
                                         border: Border.all(
-                                          color: active
+                                          color: configText != null
                                               ? const Color(0xFF54C8FF)
                                               : const Color(0xFF9255FF),
                                           width: 2.5,
                                         ),
                                         boxShadow: [
                                           BoxShadow(
-                                            color: active
-                                                ? const Color(0xFF54C8FF)
-                                                    .withOpacity(0.45)
-                                                : const Color(0xFF8B5CF6)
-                                                    .withOpacity(0.4),
-                                            blurRadius: active ? 55 : 38,
+                                            color: const Color(0xFF8B5CF6)
+                                                .withOpacity(0.4),
+                                            blurRadius: 45,
                                             spreadRadius: 5,
                                           ),
                                         ],
@@ -198,8 +280,10 @@ class _HomePageState extends State<HomePage>
                                             height: planetSize * 0.66,
                                             decoration: BoxDecoration(
                                               shape: BoxShape.circle,
-                                              gradient: const RadialGradient(
-                                                center: Alignment(-0.3, -0.4),
+                                              gradient:
+                                                  const RadialGradient(
+                                                center:
+                                                    Alignment(-0.3, -0.4),
                                                 colors: [
                                                   Color(0xFFE2B5FF),
                                                   Color(0xFF9B5CFF),
@@ -209,8 +293,9 @@ class _HomePageState extends State<HomePage>
                                               ),
                                               boxShadow: [
                                                 BoxShadow(
-                                                  color: const Color(0xFFB36BFF)
-                                                      .withOpacity(0.5),
+                                                  color:
+                                                      const Color(0xFFB36BFF)
+                                                          .withOpacity(0.5),
                                                   blurRadius: 35,
                                                 ),
                                               ],
@@ -256,23 +341,27 @@ class _HomePageState extends State<HomePage>
                           const SizedBox(height: 35),
 
                           Text(
-                            active ? 'DEMO MODE ACTIVE' : 'DISCONNECTED',
+                            configText != null
+                                ? 'CONFIGURATION LOADED'
+                                : 'DISCONNECTED',
                             style: TextStyle(
-                              fontSize: 19,
+                              fontSize: 17,
                               fontWeight: FontWeight.bold,
-                              letterSpacing: 4,
-                              color: active
+                              letterSpacing: 2.5,
+                              color: configText != null
                                   ? const Color(0xFF54C8FF)
                                   : Colors.white,
                             ),
+                            textAlign: TextAlign.center,
                           ),
 
                           const SizedBox(height: 10),
 
                           Text(
-                            active
-                                ? 'Анимация планеты включена'
-                                : 'Нажми на планету',
+                            configText != null
+                                ? 'Конфигурация WireGuard загружена'
+                                : 'Импортируй конфигурацию для начала',
+                            textAlign: TextAlign.center,
                             style: const TextStyle(
                               color: Colors.white54,
                               fontSize: 14,
@@ -296,14 +385,25 @@ class _HomePageState extends State<HomePage>
                             width: 290,
                             height: 58,
                             child: OutlinedButton.icon(
-                              onPressed: importConfig,
-                              icon: const Icon(
-                                Icons.upload_file,
-                                color: Color(0xFFBD83FF),
-                              ),
-                              label: const Text(
-                                'Импорт конфигурации',
-                                style: TextStyle(
+                              onPressed:
+                                  importing ? null : importConfig,
+                              icon: importing
+                                  ? const SizedBox(
+                                      width: 20,
+                                      height: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.upload_file,
+                                      color: Color(0xFFBD83FF),
+                                    ),
+                              label: Text(
+                                importing
+                                    ? 'Загрузка...'
+                                    : 'Импорт конфигурации',
+                                style: const TextStyle(
                                   color: Color(0xFFD8B8FF),
                                   fontSize: 15,
                                   fontWeight: FontWeight.w600,
@@ -321,7 +421,19 @@ class _HomePageState extends State<HomePage>
                             ),
                           ),
 
-                          const SizedBox(height: 55),
+                          const SizedBox(height: 25),
+
+                          if (configText != null)
+                            const Text(
+                              'Файл проверен. VPN пока не подключён.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: Color(0xFF54C8FF),
+                                fontSize: 12,
+                              ),
+                            ),
+
+                          const SizedBox(height: 45),
 
                           const Text(
                             'OMNI VPN  •  GALAXY EDITION',
@@ -357,7 +469,6 @@ class SpacePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final paint = Paint();
 
-    // Космические туманности
     final nebulae = [
       Offset(size.width * 0.15, size.height * 0.28),
       Offset(size.width * 0.88, size.height * 0.52),
@@ -397,7 +508,6 @@ class SpacePainter extends CustomPainter {
 
     paint.shader = null;
 
-    // Мерцающие звёзды
     for (int i = 0; i < 125; i++) {
       final x = (i * 73.7) % size.width;
       final y = (i * 113.3) % size.height;
@@ -414,14 +524,12 @@ class SpacePainter extends CustomPainter {
       );
     }
 
-    // Падающие звёзды
     for (int i = 0; i < 3; i++) {
       final progress =
           (animation * 1.5 + i * 0.37) % 1.0;
 
       final x = progress * size.width;
-      final y = ((i * 0.29 + progress * 0.65) %
-              0.8) *
+      final y = ((i * 0.29 + progress * 0.65) % 0.8) *
           size.height;
 
       paint.color = Colors.white.withOpacity(
